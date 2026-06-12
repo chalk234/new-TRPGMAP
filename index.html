@@ -1,0 +1,218 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>可编辑地图</title>
+<script src="https://cdn.jsdelivr.net/npm/konva@9.4.0/konva.min.js"></script>
+<style>
+    html, body {
+        margin: 0; padding: 0;
+        width: 100%; height: 100%;
+        font-family: 'Helvetica Neue', 'Arial', sans-serif;
+        background: #0a0f1e;
+        color: #e0e0e0;
+        overflow: hidden;
+    }
+    #container { width: 100%; height: 100%; position: relative; }
+
+    /* 顶部导航 */
+    .navbar {
+        position: fixed; top: 0; left: 0;
+        width: 100%; height: 60px;
+        backdrop-filter: blur(20px);
+        background: rgba(10,15,30,0.6);
+        display: flex; align-items: center; justify-content: space-between;
+        padding: 0 20px; z-index: 100;
+        border-bottom-left-radius: 20px;
+        border-bottom-right-radius: 20px;
+    }
+    .navbar input, .navbar button {
+        margin-left: 10px;
+        padding: 8px 12px;
+        border-radius: 12px;
+        border: none;
+        background: rgba(255,255,255,0.05);
+        color: #fff;
+        outline: none;
+        cursor: pointer;
+    }
+    .navbar input { width: 200px; }
+    .navbar button:hover { background: rgba(255,255,255,0.1); }
+
+    /* 信息卡 */
+    #infoCard {
+        position: absolute; top: 80px; right: 20px;
+        width: 300px; padding: 16px;
+        background: rgba(255,255,255,0.06);
+        backdrop-filter: blur(25px);
+        border-radius: 28px;
+        display: none; flex-direction: column;
+        gap: 10px; z-index: 200;
+    }
+    #infoCard input, #infoCard textarea { width: 100%; padding: 8px; border-radius: 12px; border: none; background: rgba(0,0,0,0.3); color: #fff; outline: none; font-size: 14px; }
+
+    /* 切换标注和导出按钮 */
+    .bottom-btn {
+        position: fixed; right: 20px; bottom: 20px;
+        display: flex; gap: 10px;
+        z-index: 100;
+    }
+    .bottom-btn button {
+        padding: 10px 14px;
+        border-radius: 12px;
+        border: none;
+        background: rgba(30,144,255,0.8);
+        color: #fff;
+        cursor: pointer;
+    }
+</style>
+</head>
+<body>
+
+<div class="navbar">
+    <input type="text" id="pageTitleInput" placeholder="输入网页标题" value="可编辑地图">
+    <input type="file" id="mapUpload" accept="image/png, image/jpeg">
+    <input type="color" id="bgColorPicker" title="选择背景色">
+</div>
+
+<div id="container"></div>
+
+<div id="infoCard">
+    <input type="text" id="markerTitle" placeholder="标题">
+    <textarea id="markerContent" placeholder="描述文字"></textarea>
+    <input type="color" id="markerColor">
+    <button onclick="saveMarker()">保存标注</button>
+</div>
+
+<div class="bottom-btn">
+    <button onclick="toggleMarkers()">切换标注显示</button>
+    <button onclick="exportData()">导出JSON</button>
+</div>
+
+<script>
+let stage, layer, markers = [], selectedMarker = null;
+let showMarkers = true;
+
+// 页面标题可编辑
+const pageTitleInput = document.getElementById('pageTitleInput');
+pageTitleInput.addEventListener('input', () => document.title = pageTitleInput.value);
+
+// 初始化 Konva
+function init() {
+    stage = new Konva.Stage({ container: 'container', width: window.innerWidth, height: window.innerHeight });
+    layer = new Konva.Layer();
+    stage.add(layer);
+
+    // 默认背景色
+    layer.add(new Konva.Rect({ x:0, y:0, width: stage.width(), height: stage.height(), fill: '#0a0f1e', id: 'bgRect' }));
+    layer.draw();
+
+    // 拖动和缩放
+    stage.on('wheel', (e) => {
+        e.evt.preventDefault();
+        const oldScale = stage.scaleX();
+        const pointer = stage.getPointerPosition();
+        const scaleBy = 1.05;
+        const newScale = e.evt.deltaY > 0 ? oldScale / scaleBy : oldScale * scaleBy;
+        stage.scale({ x:newScale, y:newScale });
+        const mousePointTo = { x:(pointer.x - stage.x())/oldScale, y:(pointer.y - stage.y())/oldScale };
+        stage.position({ x:pointer.x - mousePointTo.x*newScale, y:pointer.y - mousePointTo.y*newScale });
+        stage.batchDraw();
+    });
+
+    // 双击新增标注
+    stage.on('dblclick', (e) => {
+        const pos = stage.getPointerPosition();
+        createMarker(pos.x, pos.y);
+    });
+}
+
+// 上传背景图片
+document.getElementById('mapUpload').addEventListener('change', (e) => {
+    const file = e.target.files[0];
+    if(!file) return;
+    const reader = new FileReader();
+    reader.onload = function(evt){
+        const img = new Image();
+        img.src = evt.target.result;
+        img.onload = () => {
+            layer.find('#bgRect').destroy();
+            const bg = new Konva.Image({ x:0, y:0, image:img, width: stage.width(), height: stage.height(), id:'bgRect' });
+            layer.add(bg);
+            bg.moveToBottom();
+            layer.draw();
+        }
+    };
+    reader.readAsDataURL(file);
+});
+
+// 背景色可修改
+document.getElementById('bgColorPicker').addEventListener('input', (e) => {
+    const color = e.target.value;
+    const bg = layer.findOne('#bgRect');
+    if(bg) { bg.fill(color); layer.draw(); }
+});
+
+// 创建标注
+function createMarker(x, y, title='新标注', content='描述文字', color='#1e90ff') {
+    const circle = new Konva.Circle({ x, y, radius:15, fill:color, stroke:'#fff', strokeWidth:2, draggable:true });
+    circle.title = title; circle.content = content;
+    circle.on('click', () => {
+        selectedMarker = circle;
+        document.getElementById('infoCard').style.display = 'flex';
+        document.getElementById('markerTitle').value = circle.title;
+        document.getElementById('markerContent').value = circle.content;
+        document.getElementById('markerColor').value = circle.fill();
+    });
+    layer.add(circle);
+    markers.push(circle);
+    layer.draw();
+}
+
+// 保存标注
+function saveMarker() {
+    if(!selectedMarker) return;
+    selectedMarker.title = document.getElementById('markerTitle').value;
+    selectedMarker.content = document.getElementById('markerContent').value;
+    selectedMarker.fill(document.getElementById('markerColor').value);
+    document.getElementById('infoCard').style.display = 'none';
+    layer.draw();
+}
+
+// 显示/隐藏标注
+function toggleMarkers() {
+    showMarkers = !showMarkers;
+    markers.forEach(m => m.visible(showMarkers));
+    layer.draw();
+}
+
+// 导出标注数据
+function exportData() {
+    const data = {
+        title: pageTitleInput.value,
+        bgColor: layer.findOne('#bgRect').fill(),
+        markers: markers.map(m => ({
+            x: m.x(), y: m.y(), radius: m.radius(), fill: m.fill(), title: m.title, content: m.content
+        }))
+    };
+    const blob = new Blob([JSON.stringify(data, null, 2)], {type: 'application/json'});
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'map-data.json';
+    a.click();
+}
+
+window.addEventListener('resize', () => {
+    stage.width(window.innerWidth); stage.height(window.innerHeight); layer.draw();
+});
+
+init();
+
+// 示例标注
+createMarker(300, 300, '示例标注1', '描述文字1', '#1e90ff');
+createMarker(700, 500, '示例标注2', '描述文字2', '#ff6347');
+</script>
+
+</body>
+</html>
